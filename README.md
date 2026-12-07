@@ -53,6 +53,7 @@ mgit wt ls [repo]               # List worktrees
 mgit wt add <repo> <branch>     # Create worktree under <repo>.worktrees/
 mgit wt rm [-f] [-D] <@wt>      # Remove worktree (and optionally branch)
 mgit wt prune [repo]            # Prune stale worktree metadata
+mgit open <repo> [mr|ci|file]   # Open repo, MR/PR, CI pipelines, or file[:line]
 ```
 
 ## Optional `.mgit` Configuration

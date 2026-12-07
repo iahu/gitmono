@@ -20,6 +20,7 @@ _mgit() {
     'run:Run a shell command in a repository or all'
     'wt:Manage git worktrees (ls, add, rm, prune)'
     'worktree:Manage git worktrees (ls, add, rm, prune)'
+    'open:Open repo, MR/PR, CI pipelines, or file in browser'
     'path:Print the absolute path of a repository'
     'init:Create .mgit marker in current directory'
     'help:Show help'
@@ -35,6 +36,29 @@ _mgit() {
     cd|path)
       if (( CURRENT == 3 )); then
         _mgit_repos
+      fi
+      ;;
+    open)
+      if (( CURRENT == 3 )); then
+        _mgit_repos
+      else
+        local -a open_targets
+        open_targets=(
+          'mr:Create or view Merge/Pull Request for current branch'
+          'mrs:List all Merge/Pull Requests'
+          'pr:Create or view Pull/Merge Request for current branch'
+          'prs:List all Pull/Merge Requests'
+          'ci:Open CI/CD pipelines or GitHub Actions'
+          'pipelines:Open CI/CD pipelines'
+          'actions:Open GitHub Actions'
+          'tree:Open current branch tree'
+        )
+        _describe -t open_targets 'open target' open_targets
+        local repo_path
+        repo_path="$(command mgit path "$words[3]" 2>/dev/null)"
+        if [[ -n "$repo_path" && -d "$repo_path" ]]; then
+          _files -W "$repo_path"
+        fi
       fi
       ;;
     ls|list)

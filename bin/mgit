@@ -7,14 +7,17 @@ import concurrent.futures
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 import sys
+import urllib.parse
+import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
 
 MARKER_FILE = ".mgit"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
-BUILTIN_COMMANDS = {"all", "st", "status", "ls", "list", "cd", "run", "wt", "worktree", "path", "init", "help"}
+BUILTIN_COMMANDS = {"all", "st", "status", "ls", "list", "cd", "run", "wt", "worktree", "open", "path", "init", "help"}
 
 
 class Colors:
@@ -579,6 +582,167 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
     return 2
 
 
+def _parse_remote_web_url(raw_url: str) -> tuple[str, str] | None:
+    """Convert a git remote URL into (platform, https_base_url)."""
+    raw = raw_url.strip()
+    if not raw:
+        return None
+
+    scheme = "https"
+    host = ""
+    path = ""
+
+    if raw.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlparse(raw)
+        scheme = parsed.scheme
+        host = parsed.hostname or ""
+        path = parsed.path.lstrip("/")
+    elif raw.startswith("ssh://"):
+        parsed = urllib.parse.urlparse(raw)
+        host = parsed.hostname or ""
+        path = parsed.path.lstrip("/")
+    elif ":" in raw and "@" in raw.split(":", 1)[0]:
+        # SCP-like: git@github.com:owner/repo.git
+        user_host, path = raw.split(":", 1)
+        host = user_host.split("@", 1)[1]
+        path = path.lstrip("/")
+    else:
+        return None
+
+    if path.endswith(".git"):
+        path = path[:-4]
+    path = path.strip("/")
+    if not host or not path:
+        return None
+
+    platform = "github" if "github" in host.lower() else "gitlab"
+    return platform, f"{scheme}://{host}/{path}"
+
+
+def _open_url(url: str) -> int:
+    if sys.platform == "darwin" and shutil.which("open"):
+        return subprocess.run(["open", url]).returncode
+    if shutil.which("xdg-open"):
+        return subprocess.run(["xdg-open", url]).returncode
+    webbrowser.open(url)
+    return 0
+
+
+def cmd_open(repos: list[Repo], args: list[str]) -> int:
+    print_only = False
+    remote = "origin"
+    positional: list[str] = []
+
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-p", "--print"):
+            print_only = True
+        elif a in ("-r", "--remote") and i + 1 < len(args):
+            remote = args[i + 1]
+            i += 1
+        elif a.startswith("--remote="):
+            remote = a.split("=", 1)[1]
+        else:
+            positional.append(a)
+        i += 1
+
+    if not positional:
+        print(
+            "Usage: mgit open <repo> [mr|mrs|pr|prs|ci|pipelines|actions|tree|<file[:line]>] [-p|--print]",
+            file=sys.stderr,
+        )
+        return 2
+
+    repo = resolve_repo(repos, positional[0])
+    if not repo:
+        print(f"mgit: unknown repository '{positional[0]}'", file=sys.stderr)
+        return 1
+
+    res = subprocess.run(
+        ["git", "-C", str(repo.abs_path), "remote", "get-url", remote],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        print(f"mgit: remote '{remote}' not found in {repo.name}", file=sys.stderr)
+        return 1
+
+    parsed = _parse_remote_web_url(res.stdout)
+    if not parsed:
+        print(f"mgit: unsupported remote URL: {res.stdout.strip()}", file=sys.stderr)
+        return 1
+
+    platform, base_url = parsed
+    target = positional[1] if len(positional) > 1 else ""
+    branch = get_branch_short(repo)
+    q_branch = urllib.parse.quote(branch, safe="/")
+
+    url = base_url
+    if not target:
+        url = base_url
+    elif target in ("mr", "pr"):
+        if platform == "github" and not print_only and shutil.which("gh"):
+            # Open existing PR if one exists; otherwise fall back to compare/new PR page
+            gh_res = subprocess.run(
+                ["gh", "pr", "view", "--web"],
+                cwd=repo.abs_path,
+                capture_output=True,
+                text=True,
+            )
+            if gh_res.returncode == 0:
+                return 0
+        if platform == "github":
+            url = f"{base_url}/compare/{q_branch}?expand=1"
+        else:
+            url = f"{base_url}/-/merge_requests/new?merge_request[source_branch]={urllib.parse.quote(branch, safe='')}"
+    elif target in ("mrs", "prs"):
+        url = f"{base_url}/pulls" if platform == "github" else f"{base_url}/-/merge_requests"
+    elif target in ("ci", "pipelines", "pipeline", "actions"):
+        url = f"{base_url}/actions" if platform == "github" else f"{base_url}/-/pipelines"
+    elif target in ("tree", "branch"):
+        prefix = "tree" if platform == "github" else "-/tree"
+        url = f"{base_url}/{prefix}/{q_branch}"
+    else:
+        # Treat as file or directory path (with optional :line or #Lline)
+        line_suffix = ""
+        raw_path = target
+        if "#L" in raw_path:
+            raw_path, line_part = raw_path.split("#L", 1)
+            if line_part:
+                line_suffix = f"#L{line_part}"
+        elif ":" in raw_path:
+            maybe_path, line_part = raw_path.rsplit(":", 1)
+            if line_part.isdigit():
+                raw_path = maybe_path
+                line_suffix = f"#L{line_part}"
+
+        candidate = Path(raw_path)
+        if candidate.is_absolute():
+            abs_target = candidate.resolve()
+        elif (repo.abs_path / candidate).exists():
+            abs_target = (repo.abs_path / candidate).resolve()
+        else:
+            abs_target = (Path.cwd() / candidate).resolve()
+
+        try:
+            rel_file = abs_target.relative_to(repo.abs_path.resolve()).as_posix()
+        except ValueError:
+            rel_file = raw_path.lstrip("./")
+
+        is_dir = abs_target.is_dir()
+        kind = "tree" if is_dir else "blob"
+        if platform == "gitlab":
+            kind = f"-/{kind}"
+        q_file = urllib.parse.quote(rel_file, safe="/")
+        url = f"{base_url}/{kind}/{q_branch}/{q_file}{line_suffix}"
+
+    if print_only:
+        print(url)
+        return 0
+    return _open_url(url)
+
+
 def cmd_init() -> int:
     target = Path.cwd() / MARKER_FILE
     if target.exists():
@@ -608,6 +772,7 @@ Usage:
   mgit cd <repo>                Change directory to <repo> (requires zsh plugin)
   mgit run <repo|all> <cmd...>  Run any shell command in <repo> or all repos
   mgit wt <ls|add|rm|prune>     Manage git worktrees under <repo>.worktrees/
+  mgit open <repo> [target]     Open repo, MR/PR, CI pipelines, or file[:line] in browser
   mgit init                     Create .mgit marker in current directory
   mgit help                     Show this help
 
@@ -652,6 +817,8 @@ def main(argv: list[str]) -> int:
         return cmd_run(repos, argv[1:])
     if cmd in ("wt", "worktree"):
         return cmd_worktree(repos, root, argv[1:])
+    if cmd == "open":
+        return cmd_open(repos, argv[1:])
     if cmd == "path":
         if len(argv) < 2:
             print("Usage: mgit path <repo>", file=sys.stderr)
