@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN_DIR="${MGIT_BIN_DIR:-$HOME/.local/bin}"
+BIN_DIR="${GITS_BIN_DIR:-$HOME/.local/bin}"
 ZSH_CUSTOM_DIR="${ZSH_CUSTOM:-${ZSH:-$HOME/.oh-my-zsh}/custom}"
-PLUGIN_DIR="$ZSH_CUSTOM_DIR/plugins/mgit"
+PLUGIN_DIR="$ZSH_CUSTOM_DIR/plugins/gits"
 
-if [ -L "$BIN_DIR/mgit" ] || [ -f "$BIN_DIR/mgit" ]; then
-  rm -f "$BIN_DIR/mgit"
-  echo "Removed $BIN_DIR/mgit"
+if [ -L "$BIN_DIR/gits" ] || [ -f "$BIN_DIR/gits" ]; then
+  rm -f "$BIN_DIR/gits"
+  echo "Removed $BIN_DIR/gits"
 fi
 
 if [ -L "$PLUGIN_DIR" ] || [ -d "$PLUGIN_DIR" ]; then
@@ -15,4 +15,4 @@ if [ -L "$PLUGIN_DIR" ] || [ -d "$PLUGIN_DIR" ]; then
   echo "Removed $PLUGIN_DIR"
 fi
 
-echo "Done. If you added 'mgit' to ~/.zshrc plugins=(...), you can remove it now."
+echo "Done. If you added 'gits' to ~/.zshrc plugins=(...), you can remove it now."

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mgit — Minimal multi-git workspace CLI with auto-discovery."""
+"""gits — Minimal multi-git workspace CLI with auto-discovery."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
 
-MARKER_FILE = ".mgit"
+MARKER_FILE = ".gits"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 BUILTIN_COMMANDS = {"all", "st", "status", "ls", "list", "cd", "run", "wt", "worktree", "open", "path", "init", "help"}
 
@@ -62,13 +62,13 @@ class Repo:
 
 
 def find_workspace_root(start: Path | None = None) -> Path | None:
-    """Find workspace root by walking up for .mgit, falling back to MGIT_ROOT or ~/Developer."""
+    """Find workspace root by walking up for .gits, falling back to GITS_ROOT or ~/Developer."""
     cur = (start or Path.cwd()).resolve()
     for candidate in (cur, *cur.parents):
         if (candidate / MARKER_FILE).is_file():
             return candidate
 
-    env_root = os.environ.get("MGIT_ROOT")
+    env_root = os.environ.get("GITS_ROOT")
     if env_root:
         p = Path(env_root).expanduser().resolve()
         if (p / MARKER_FILE).is_file():
@@ -82,7 +82,7 @@ def find_workspace_root(start: Path | None = None) -> Path | None:
 
 
 def parse_config(marker_path: Path) -> Config:
-    """Parse optional .mgit config file (empty file = zero-config auto-discovery)."""
+    """Parse optional .gits config file (empty file = zero-config auto-discovery)."""
     cfg = Config()
     try:
         lines = marker_path.read_text(encoding="utf-8").splitlines()
@@ -424,13 +424,13 @@ def cmd_git_all(repos: list[Repo], git_args: list[str]) -> int:
 
 def cmd_run(repos: list[Repo], args: list[str]) -> int:
     if len(args) < 2:
-        print("Usage: mgit run <repo|all> <command...>", file=sys.stderr)
+        print("Usage: gits run <repo|all> <command...>", file=sys.stderr)
         return 2
     target_name, cmd_args = args[0], args[1:]
     if cmd_args[0] == "--":
         cmd_args = cmd_args[1:]
     if not cmd_args:
-        print("Usage: mgit run <repo|all> <command...>", file=sys.stderr)
+        print("Usage: gits run <repo|all> <command...>", file=sys.stderr)
         return 2
 
     if target_name == "all":
@@ -446,7 +446,7 @@ def cmd_run(repos: list[Repo], args: list[str]) -> int:
 
     repo = resolve_repo(repos, target_name)
     if not repo:
-        print(f"mgit: unknown repository '{target_name}'", file=sys.stderr)
+        print(f"gits: unknown repository '{target_name}'", file=sys.stderr)
         return 1
     return subprocess.run(cmd_args, cwd=repo.abs_path).returncode
 
@@ -461,7 +461,7 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
         if rest:
             parent = resolve_repo(main_repos, rest[0])
             if not parent:
-                print(f"mgit: unknown repository '{rest[0]}'", file=sys.stderr)
+                print(f"gits: unknown repository '{rest[0]}'", file=sys.stderr)
                 return 1
             target_repos = [r for r in repos if r.name == parent.name or r.parent_name == parent.name]
         wts = [r for r in target_repos if r.is_worktree]
@@ -490,11 +490,11 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
             else:
                 pos.append(a)
         if len(pos) < 2:
-            print("Usage: mgit wt add <repo> <branch> [base] [--cd]", file=sys.stderr)
+            print("Usage: gits wt add <repo> <branch> [base] [--cd]", file=sys.stderr)
             return 2
         repo = resolve_repo(main_repos, pos[0])
         if not repo:
-            print(f"mgit: unknown repository '{pos[0]}'", file=sys.stderr)
+            print(f"gits: unknown repository '{pos[0]}'", file=sys.stderr)
             return 1
         branch = pos[1]
         base = pos[2] if len(pos) > 2 else None
@@ -502,7 +502,7 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
         wt_root = root / f"{repo.name}.worktrees"
         wt_path = wt_root / dir_name
         if wt_path.exists():
-            print(f"mgit: worktree path already exists: {wt_path}", file=sys.stderr)
+            print(f"gits: worktree path already exists: {wt_path}", file=sys.stderr)
             return 1
         wt_root.mkdir(parents=True, exist_ok=True)
 
@@ -548,12 +548,12 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
             else:
                 targets.append(a)
         if not targets:
-            print("Usage: mgit wt rm [-f] [-D] <@worktree>", file=sys.stderr)
+            print("Usage: gits wt rm [-f] [-D] <@worktree>", file=sys.stderr)
             return 2
 
         wt_repo = resolve_repo([r for r in repos if r.is_worktree], targets[0])
         if not wt_repo:
-            print(f"mgit: unknown worktree '{targets[0]}'", file=sys.stderr)
+            print(f"gits: unknown worktree '{targets[0]}'", file=sys.stderr)
             return 1
         parent = resolve_repo(main_repos, wt_repo.parent_name)
         parent_path = parent.abs_path if parent else wt_repo.abs_path
@@ -586,7 +586,7 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
         if rest:
             repo = resolve_repo(main_repos, rest[0])
             if not repo:
-                print(f"mgit: unknown repository '{rest[0]}'", file=sys.stderr)
+                print(f"gits: unknown repository '{rest[0]}'", file=sys.stderr)
                 return 1
             targets = [repo]
         rc = 0
@@ -596,7 +596,7 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
                 rc = res.returncode
         return rc
 
-    print("Usage: mgit wt <ls|add|rm|prune> ...", file=sys.stderr)
+    print("Usage: gits wt <ls|add|rm|prune> ...", file=sys.stderr)
     return 2
 
 
@@ -667,14 +667,14 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
 
     if not positional:
         print(
-            "Usage: mgit open <repo> [mr|mrs|pr|prs|ci|pipelines|actions|tree|<file[:line]>] [-p|--print]",
+            "Usage: gits open <repo> [mr|mrs|pr|prs|ci|pipelines|actions|tree|<file[:line]>] [-p|--print]",
             file=sys.stderr,
         )
         return 2
 
     repo = resolve_repo(repos, positional[0])
     if not repo:
-        print(f"mgit: unknown repository '{positional[0]}'", file=sys.stderr)
+        print(f"gits: unknown repository '{positional[0]}'", file=sys.stderr)
         return 1
 
     res = subprocess.run(
@@ -683,12 +683,12 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
         text=True,
     )
     if res.returncode != 0:
-        print(f"mgit: remote '{remote}' not found in {repo.name}", file=sys.stderr)
+        print(f"gits: remote '{remote}' not found in {repo.name}", file=sys.stderr)
         return 1
 
     parsed = _parse_remote_web_url(res.stdout)
     if not parsed:
-        print(f"mgit: unsupported remote URL: {res.stdout.strip()}", file=sys.stderr)
+        print(f"gits: unsupported remote URL: {res.stdout.strip()}", file=sys.stderr)
         return 1
 
     platform, base_url = parsed
@@ -733,7 +733,7 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
             target_branch = target_branch[len(remote) + 1 :]
         if not _remote_branch_exists(target_branch):
             print(
-                f"mgit: branch '{target_branch}' not found on remote '{remote}' (push it first)",
+                f"gits: branch '{target_branch}' not found on remote '{remote}' (push it first)",
                 file=sys.stderr,
             )
             return 1
@@ -795,7 +795,7 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
                         break
             if fallback:
                 print(
-                    f"mgit: '{file_branch}' not on '{remote}', using '{fallback}'",
+                    f"gits: '{file_branch}' not on '{remote}', using '{fallback}'",
                     file=sys.stderr,
                 )
                 file_branch = fallback
@@ -816,7 +816,7 @@ def cmd_init() -> int:
         print(f"Already initialized: {target}")
         return 0
     target.write_text(
-        "# mgit workspace marker (empty = auto-discover depth=1 git repos)\n"
+        "# gits workspace marker (empty = auto-discover depth=1 git repos)\n"
         "# Optional settings:\n"
         "# depth=1\n"
         "# +repo-to-include\n"
@@ -829,23 +829,23 @@ def cmd_init() -> int:
 
 def print_help() -> int:
     print(
-        """mgit — Cross-directory multi-git CLI with auto-discovery
+        """gits — Cross-directory multi-git CLI with auto-discovery
 
 Usage:
-  mgit <repo> [git-args...]     Run git in <repo> (default: status -sb)
-  mgit all [git-args...]        Run git across all discovered repos
-  mgit st | status [-d|--dirty]  Compact status overview of all repos
-  mgit ls | list [--names|-p]   List discovered repositories
-  mgit cd <repo>                Change directory to <repo> (requires zsh plugin)
-  mgit run <repo|all> <cmd...>  Run any shell command in <repo> or all repos
-  mgit wt <ls|add|rm|prune>     Manage git worktrees (wt add supports --cd)
-  mgit open <repo> [target]     Open repo, MR/PR, CI pipelines, or file[:line] in browser
-  mgit init                     Create .mgit marker in current directory
-  mgit help                     Show this help
+  gits <repo> [git-args...]     Run git in <repo> (default: status -sb)
+  gits all [git-args...]        Run git across all discovered repos
+  gits st | status [-d|--dirty]  Compact status overview of all repos
+  gits ls | list [--names|-p]   List discovered repositories
+  gits cd <repo>                Change directory to <repo> (requires zsh plugin)
+  gits run <repo|all> <cmd...>  Run any shell command in <repo> or all repos
+  gits wt <ls|add|rm|prune>     Manage git worktrees (wt add supports --cd)
+  gits open <repo> [target]     Open repo, MR/PR, CI pipelines, or file[:line] in browser
+  gits init                     Create .gits marker in current directory
+  gits help                     Show this help
 
-Config (.mgit):
-  Place an empty .mgit file in your workspace root (e.g. ~/Developer/.mgit).
-  Optional rules in .mgit:
+Config (.gits):
+  Place an empty .gits file in your workspace root (e.g. ~/Developer/.gits).
+  Optional rules in .gits:
     depth=1          Scan depth (default: 1)
     +pattern         Whitelist (glob on name or relative path)
     -pattern         Blacklist (glob on name or relative path)
@@ -865,8 +865,8 @@ def main(argv: list[str]) -> int:
     root = find_workspace_root()
     if not root:
         print(
-            f"mgit: no {MARKER_FILE} found in current ancestors or ~/Developer.\n"
-            f"Run 'mgit init' in your workspace root.",
+            f"gits: no {MARKER_FILE} found in current ancestors or ~/Developer.\n"
+            f"Run 'gits init' in your workspace root.",
             file=sys.stderr,
         )
         return 1
@@ -890,11 +890,11 @@ def main(argv: list[str]) -> int:
         return cmd_open(repos, argv[1:])
     if cmd == "path":
         if len(argv) < 2:
-            print("Usage: mgit path <repo>", file=sys.stderr)
+            print("Usage: gits path <repo>", file=sys.stderr)
             return 2
         repo = resolve_repo(repos, argv[1])
         if not repo:
-            print(f"mgit: unknown repository '{argv[1]}'", file=sys.stderr)
+            print(f"gits: unknown repository '{argv[1]}'", file=sys.stderr)
             return 1
         print(repo.abs_path)
         return 0
@@ -904,7 +904,7 @@ def main(argv: list[str]) -> int:
             return 0
         repo = resolve_repo(repos, argv[1])
         if not repo:
-            print(f"mgit: unknown repository '{argv[1]}'", file=sys.stderr)
+            print(f"gits: unknown repository '{argv[1]}'", file=sys.stderr)
             return 1
         print(f"Run: cd {repo.abs_path}", file=sys.stderr)
         return 0
@@ -914,7 +914,7 @@ def main(argv: list[str]) -> int:
         return cmd_git_one(repo, argv[1:])
 
     print(
-        f"mgit: unknown repository or command '{cmd}'. Run 'mgit ls' to see available repos.",
+        f"gits: unknown repository or command '{cmd}'. Run 'gits ls' to see available repos.",
         file=sys.stderr,
     )
     return 1

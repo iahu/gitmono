@@ -2,13 +2,13 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="${MGIT_BIN_DIR:-$HOME/.local/bin}"
+BIN_DIR="${GITS_BIN_DIR:-$HOME/.local/bin}"
 ZSH_CUSTOM_DIR="${ZSH_CUSTOM:-${ZSH:-$HOME/.oh-my-zsh}/custom}"
-PLUGIN_DIR="$ZSH_CUSTOM_DIR/plugins/mgit"
+PLUGIN_DIR="$ZSH_CUSTOM_DIR/plugins/gits"
 
 mkdir -p "$BIN_DIR"
-ln -sfn "$REPO_DIR/bin/mgit" "$BIN_DIR/mgit"
-echo "Linked CLI: $BIN_DIR/mgit -> $REPO_DIR/bin/mgit"
+ln -sfn "$REPO_DIR/bin/gits" "$BIN_DIR/gits"
+echo "Linked CLI: $BIN_DIR/gits -> $REPO_DIR/bin/gits"
 
 if [ -d "${ZSH:-$HOME/.oh-my-zsh}" ]; then
   mkdir -p "$ZSH_CUSTOM_DIR/plugins"
@@ -19,14 +19,14 @@ if [ -d "${ZSH:-$HOME/.oh-my-zsh}" ]; then
   echo "Linked Oh My Zsh plugin: $PLUGIN_DIR -> $REPO_DIR/zsh"
   echo ""
   echo "Next steps:"
-  echo "  1. Ensure 'mgit' is in your ~/.zshrc plugins=(... mgit)"
-  echo "  2. Run 'mgit init' in your workspace root (e.g. ~/Developer)"
+  echo "  1. Ensure 'gits' is in your ~/.zshrc plugins=(... gits)"
+  echo "  2. Run 'gits init' in your workspace root (e.g. ~/Developer)"
   echo "  3. Restart shell: exec zsh"
 else
   echo ""
   echo "Oh My Zsh not detected. Add the following to your ~/.zshrc:"
   echo "  fpath=(\"$REPO_DIR/zsh\" \$fpath)"
-  echo "  source \"$REPO_DIR/zsh/mgit.plugin.zsh\""
+  echo "  source \"$REPO_DIR/zsh/gits.plugin.zsh\""
   echo "  autoload -Uz compinit && compinit"
 fi
 

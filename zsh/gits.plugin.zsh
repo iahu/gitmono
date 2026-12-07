@@ -1,9 +1,9 @@
-# mgit Oh My Zsh plugin
-# Adds shell wrapper for `mgit cd <repo>` and completion fpath.
+# gits Oh My Zsh plugin
+# Adds shell wrapper for `gits cd <repo>` and completion fpath.
 
 fpath=("${0:A:h}" $fpath)
 
-mgit() {
+gits() {
   if [[ "$1" == "cd" ]]; then
     if [[ "$2" == "-" ]]; then
       builtin cd -
@@ -11,9 +11,9 @@ mgit() {
     fi
     local target
     if [[ $# -eq 1 ]]; then
-      target="$(command mgit cd)" || return $?
+      target="$(command gits cd)" || return $?
     else
-      target="$(command mgit path "$2")" || return $?
+      target="$(command gits path "$2")" || return $?
     fi
     builtin cd -- "$target"
     return $?
@@ -28,7 +28,7 @@ mgit() {
     done
     if (( has_cd )); then
       local out target
-      out="$(command mgit "$@" --print-path)" || return $?
+      out="$(command gits "$@" --print-path)" || return $?
       target="${out##*$'\n'}"
       if [[ -d "$target" ]]; then
         builtin cd -- "$target"
@@ -38,5 +38,5 @@ mgit() {
       return 0
     fi
   fi
-  command mgit "$@"
+  command gits "$@"
 }
