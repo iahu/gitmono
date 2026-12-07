@@ -675,8 +675,17 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
 
     platform, base_url = parsed
     target = positional[1] if len(positional) > 1 else ""
+    extra = positional[2] if len(positional) > 2 else ""
     branch = get_branch_short(repo)
     q_branch = urllib.parse.quote(branch, safe="/")
+
+    def _remote_branch_exists(br: str) -> bool:
+        return (
+            subprocess.run(
+                ["git", "-C", str(repo.abs_path), "show-ref", "--verify", "--quiet", f"refs/remotes/{remote}/{br}"]
+            ).returncode
+            == 0
+        )
 
     url = base_url
     if not target:
@@ -701,8 +710,23 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
     elif target in ("ci", "pipelines", "pipeline", "actions"):
         url = f"{base_url}/actions" if platform == "github" else f"{base_url}/-/pipelines"
     elif target in ("tree", "branch"):
+        target_branch = extra or branch
+        if target_branch.startswith(f"{remote}/"):
+            target_branch = target_branch[len(remote) + 1 :]
+        if not _remote_branch_exists(target_branch):
+            print(
+                f"mgit: branch '{target_branch}' not found on remote '{remote}' (push it first)",
+                file=sys.stderr,
+            )
+            return 1
         prefix = "tree" if platform == "github" else "-/tree"
-        url = f"{base_url}/{prefix}/{q_branch}"
+        url = f"{base_url}/{prefix}/{urllib.parse.quote(target_branch, safe='/')}"
+    elif not (repo.abs_path / target).exists() and _remote_branch_exists(
+        target[len(remote) + 1 :] if target.startswith(f"{remote}/") else target
+    ):
+        target_branch = target[len(remote) + 1 :] if target.startswith(f"{remote}/") else target
+        prefix = "tree" if platform == "github" else "-/tree"
+        url = f"{base_url}/{prefix}/{urllib.parse.quote(target_branch, safe='/')}"
     else:
         # Treat as file or directory path (with optional :line or #Lline)
         line_suffix = ""

@@ -41,7 +41,7 @@ _mgit() {
     open)
       if (( CURRENT == 3 )); then
         _mgit_repos
-      else
+      elif (( CURRENT == 4 )); then
         local -a open_targets
         open_targets=(
           'mr:Create or view Merge/Pull Request for current branch'
@@ -51,13 +51,25 @@ _mgit() {
           'ci:Open CI/CD pipelines or GitHub Actions'
           'pipelines:Open CI/CD pipelines'
           'actions:Open GitHub Actions'
-          'tree:Open current branch tree'
+          'tree:Open a remote branch tree'
+          'branch:Open a remote branch tree'
         )
         _describe -t open_targets 'open target' open_targets
         local repo_path
         repo_path="$(command mgit path "$words[3]" 2>/dev/null)"
         if [[ -n "$repo_path" && -d "$repo_path" ]]; then
+          local -a rbranches
+          rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null | grep -v '^HEAD$')"})
+          (( ${#rbranches} )) && _describe -t rbranches 'remote branch' rbranches
           _files -W "$repo_path"
+        fi
+      elif (( CURRENT == 5 )) && [[ "$words[4]" == (tree|branch) ]]; then
+        local repo_path
+        repo_path="$(command mgit path "$words[3]" 2>/dev/null)"
+        if [[ -n "$repo_path" && -d "$repo_path" ]]; then
+          local -a rbranches
+          rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null | grep -v '^HEAD$')"})
+          (( ${#rbranches} )) && _describe -t rbranches 'remote branch' rbranches
         fi
       fi
       ;;
