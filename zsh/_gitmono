@@ -1,14 +1,14 @@
-#compdef gits
+#compdef gitmono gitm
 
-_gits_repos() {
+_gitmono_repos() {
   local -a repos
-  repos=(${(f)"$(command gits ls "$@" --names 2>/dev/null)"})
+  repos=(${(f)"$(command gitmono ls "$@" --names 2>/dev/null)"})
   if (( ${#repos} )); then
     _describe -t repos 'repository' repos
   fi
 }
 
-_gits() {
+_gitmono() {
   local -a commands
   commands=(
     'all:Run a git command across all discovered repositories'
@@ -22,25 +22,25 @@ _gits() {
     'worktree:Manage git worktrees (ls, add, rm, prune)'
     'open:Open repo, MR/PR, CI pipelines, or file in browser'
     'path:Print the absolute path of a repository'
-    'init:Create .gits marker in current directory'
+    'init:Create .gitmono marker in current directory'
     'help:Show help'
   )
 
   if (( CURRENT == 2 )); then
-    _gits_repos
-    _describe -t commands 'gits command' commands
+    _gitmono_repos
+    _describe -t commands 'gitmono command' commands
     return
   fi
 
   case "$words[2]" in
     cd|path)
       if (( CURRENT == 3 )); then
-        _gits_repos
+        _gitmono_repos
       fi
       ;;
     open)
       if (( CURRENT == 3 )); then
-        _gits_repos
+        _gitmono_repos
       elif (( CURRENT == 4 )); then
         local -a open_targets
         open_targets=(
@@ -56,7 +56,7 @@ _gits() {
         )
         _describe -t open_targets 'open target' open_targets
         local repo_path
-        repo_path="$(command gits path "$words[3]" 2>/dev/null)"
+        repo_path="$(command gitmono path "$words[3]" 2>/dev/null)"
         if [[ -n "$repo_path" && -d "$repo_path" ]]; then
           local -a rbranches
           rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null | grep -v '^HEAD$')"})
@@ -65,7 +65,7 @@ _gits() {
         fi
       elif (( CURRENT == 5 )) && [[ "$words[4]" == (tree|branch) ]]; then
         local repo_path
-        repo_path="$(command gits path "$words[3]" 2>/dev/null)"
+        repo_path="$(command gitmono path "$words[3]" 2>/dev/null)"
         if [[ -n "$repo_path" && -d "$repo_path" ]]; then
           local -a rbranches
           rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null | grep -v '^HEAD$')"})
@@ -90,15 +90,15 @@ _gits() {
         case "$words[3]" in
           ls|list|prune)
             if (( CURRENT == 4 )); then
-              _gits_repos --main
+              _gitmono_repos --main
             fi
             ;;
           add)
             if (( CURRENT == 4 )); then
-              _gits_repos --main
+              _gitmono_repos --main
             elif (( CURRENT >= 5 )); then
               local repo_path
-              repo_path="$(command gits path "$words[4]" 2>/dev/null)"
+              repo_path="$(command gitmono path "$words[4]" 2>/dev/null)"
               if [[ -n "$repo_path" ]]; then
                 local -a branches
                 branches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null)"})
@@ -108,7 +108,7 @@ _gits() {
             fi
             ;;
           rm|remove)
-            _gits_repos --worktrees
+            _gitmono_repos --worktrees
             _values 'options' '-f[Force removal]' '--force[Force removal]' '-D[Also delete branch]'
             ;;
         esac
@@ -124,12 +124,12 @@ _gits() {
       if (( CURRENT == 3 )); then
         local -a all_opt
         all_opt=('all:Run command in all repositories')
-        _gits_repos
+        _gitmono_repos
         _describe -t all 'all' all_opt
       else
         local repo_path
         if [[ "$words[3]" != "all" ]]; then
-          repo_path="$(command gits path "$words[3]" 2>/dev/null)"
+          repo_path="$(command gitmono path "$words[3]" 2>/dev/null)"
         fi
         shift 2 words
         (( CURRENT -= 2 ))
@@ -149,7 +149,7 @@ _gits() {
       ;;
     *)
       local repo_path
-      repo_path="$(command gits path "$words[2]" 2>/dev/null)"
+      repo_path="$(command gitmono path "$words[2]" 2>/dev/null)"
       if [[ -n "$repo_path" ]]; then
         words=(git -C "$repo_path" "${words[@]:2}")
         (( CURRENT += 1 ))
@@ -160,4 +160,4 @@ _gits() {
   esac
 }
 
-_gits "$@"
+_gitmono "$@"

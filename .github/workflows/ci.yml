@@ -17,8 +17,8 @@ jobs:
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Check CLI help
-        run: python3 bin/gits --help >/dev/null
+        run: python3 bin/gitmono --help >/dev/null
       - name: Check Zsh syntax
         run: |
           sudo apt-get update && sudo apt-get install -y zsh
-          zsh -n zsh/gits.plugin.zsh zsh/_gits
+          zsh -n zsh/gitmono.plugin.zsh zsh/_gitmono

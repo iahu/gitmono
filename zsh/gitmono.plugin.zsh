@@ -1,9 +1,9 @@
-# gits Oh My Zsh plugin
-# Adds shell wrapper for `gits cd <repo>` and completion fpath.
+# gitmono Oh My Zsh plugin
+# Adds shell wrapper for `gitmono cd <repo>` and completion fpath.
 
 fpath=("${0:A:h}" $fpath)
 
-gits() {
+gitmono() {
   if [[ "$1" == "cd" ]]; then
     if [[ "$2" == "-" ]]; then
       builtin cd -
@@ -11,9 +11,9 @@ gits() {
     fi
     local target
     if [[ $# -eq 1 ]]; then
-      target="$(command gits cd)" || return $?
+      target="$(command gitmono cd)" || return $?
     else
-      target="$(command gits path "$2")" || return $?
+      target="$(command gitmono path "$2")" || return $?
     fi
     builtin cd -- "$target"
     return $?
@@ -28,7 +28,7 @@ gits() {
     done
     if (( has_cd )); then
       local out target
-      out="$(command gits "$@" --print-path)" || return $?
+      out="$(command gitmono "$@" --print-path)" || return $?
       target="${out##*$'\n'}"
       if [[ -d "$target" ]]; then
         builtin cd -- "$target"
@@ -38,5 +38,9 @@ gits() {
       return 0
     fi
   fi
-  command gits "$@"
+  command gitmono "$@"
+}
+
+gitm() {
+  gitmono "$@"
 }

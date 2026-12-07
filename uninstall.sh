@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN_DIR="${GITS_BIN_DIR:-$HOME/.local/bin}"
+BIN_DIR="${GITMONO_BIN_DIR:-$HOME/.local/bin}"
 ZSH_CUSTOM_DIR="${ZSH_CUSTOM:-${ZSH:-$HOME/.oh-my-zsh}/custom}"
-PLUGIN_DIR="$ZSH_CUSTOM_DIR/plugins/gits"
+PLUGIN_DIR="$ZSH_CUSTOM_DIR/plugins/gitmono"
 
-if [ -L "$BIN_DIR/gits" ] || [ -f "$BIN_DIR/gits" ]; then
-  rm -f "$BIN_DIR/gits"
-  echo "Removed $BIN_DIR/gits"
-fi
+for cmd in gitmono gitm; do
+  if [ -L "$BIN_DIR/$cmd" ] || [ -f "$BIN_DIR/$cmd" ]; then
+    rm -f "$BIN_DIR/$cmd"
+    echo "Removed $BIN_DIR/$cmd"
+  fi
+done
 
 if [ -L "$PLUGIN_DIR" ] || [ -d "$PLUGIN_DIR" ]; then
   rm -rf "$PLUGIN_DIR"
   echo "Removed $PLUGIN_DIR"
 fi
 
-echo "Done. If you added 'gits' to ~/.zshrc plugins=(...), you can remove it now."
+echo "Done. If you added 'gitmono' to ~/.zshrc plugins=(...), you can remove it now."
