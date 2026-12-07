@@ -43,14 +43,14 @@ mgit init
 
 ```bash
 mgit ls                         # List discovered repos & grouped worktrees
-mgit st                         # Parallel status overview (branch, dirty, ahead/behind)
+mgit st [-d|--dirty]            # Parallel status overview (optionally dirty only)
 mgit <repo> [git-args...]       # Run git in <repo> (default: status -sb)
 mgit <repo> checkout <Tab>      # Tab-complete branches of <repo>
 mgit all [git-args...]          # Run git across all discovered repos
-mgit cd [repo]                  # Jump to <repo> (or workspace root)
+mgit cd [repo|-]                # Jump to <repo>, workspace root, or previous dir
 mgit run <repo|all> <cmd...>    # Run any shell command in <repo> or all repos
 mgit wt ls [repo]               # List worktrees
-mgit wt add <repo> <branch>     # Create worktree under <repo>.worktrees/
+mgit wt add <repo> <br> [--cd]  # Create worktree under <repo>.worktrees/
 mgit wt rm [-f] [-D] <@wt>      # Remove worktree (and optionally branch)
 mgit wt prune [repo]            # Prune stale worktree metadata
 mgit open <repo> [mr|ci|file]   # Open repo, MR/PR, CI pipelines, or file[:line]

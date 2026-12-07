@@ -104,6 +104,7 @@ _mgit() {
                 branches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null)"})
                 _describe -t branches 'branch' branches
               fi
+              _values 'options' '-c[Jump to created worktree]' '--cd[Jump to created worktree]'
             fi
             ;;
           rm|remove)
@@ -141,7 +142,10 @@ _mgit() {
         fi
       fi
       ;;
-    st|status|init|help|-h|--help)
+    st|status)
+      _values 'options' '-d[Show only dirty/unpushed repos]' '--dirty[Show only dirty/unpushed repos]'
+      ;;
+    init|help|-h|--help)
       ;;
     *)
       local repo_path

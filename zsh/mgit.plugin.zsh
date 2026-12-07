@@ -18,5 +18,25 @@ mgit() {
     builtin cd -- "$target"
     return $?
   fi
+  if [[ "$1" == ("wt"|"worktree") && "$2" == "add" ]]; then
+    local has_cd=0 arg
+    for arg in "${@:3}"; do
+      if [[ "$arg" == "--cd" || "$arg" == "-c" ]]; then
+        has_cd=1
+        break
+      fi
+    done
+    if (( has_cd )); then
+      local out target
+      out="$(command mgit "$@" --print-path)" || return $?
+      target="${out##*$'\n'}"
+      if [[ -d "$target" ]]; then
+        builtin cd -- "$target"
+        return $?
+      fi
+      print -r -- "$out"
+      return 0
+    fi
+  fi
   command mgit "$@"
 }

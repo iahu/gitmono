@@ -165,7 +165,7 @@ def _worktree_label(parent_name: str, wt_path: Path, root: Path) -> tuple[str, s
         return wt_path.name, wt_path.name
 
 
-def discover_repos(root: Path, cfg: Config) -> list[Repo]:
+def discover_repos(root: Path, cfg: Config, include_worktrees: bool = True) -> list[Repo]:
     """Discover git repositories (and linked worktrees) under root."""
     found: list[tuple[str, Path]] = []
 
@@ -211,7 +211,7 @@ def discover_repos(root: Path, cfg: Config) -> list[Repo]:
 
     # Discover linked worktrees of each main repo
     worktrees_by_parent: dict[str, list[tuple[Repo, Path, str, str, str]]] = {}
-    if cfg.worktrees and main_repos:
+    if include_worktrees and cfg.worktrees and main_repos:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(main_repos))) as pool:
             wt_lists = list(pool.map(lambda r: _linked_worktrees(r.abs_path), main_repos))
 
@@ -358,13 +358,19 @@ def _inspect_status(repo: Repo) -> tuple[Repo, str, int, int, int, int]:
     return repo, branch, dirty, untracked, ahead, behind
 
 
-def cmd_status(repos: list[Repo]) -> int:
+def cmd_status(repos: list[Repo], dirty_only: bool = False) -> int:
     if not repos:
         print("No repositories discovered.", file=sys.stderr)
         return 1
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(repos))) as pool:
         results = list(pool.map(_inspect_status, repos))
+
+    if dirty_only:
+        results = [r for r in results if r[2] or r[3] or r[4] or r[5]]
+        if not results:
+            print(c("✓ All repositories are clean.", Colors.GREEN))
+            return 0
 
     name_w = max(len(r.label()) for r, *_ in results)
     branch_w = max(len(b) for _, b, *_ in results)
@@ -474,15 +480,24 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
         return 0
 
     if sub == "add":
-        if len(rest) < 2:
-            print("Usage: mgit wt add <repo> <branch> [base]", file=sys.stderr)
+        print_path = False
+        pos: list[str] = []
+        for a in rest:
+            if a == "--print-path":
+                print_path = True
+            elif a in ("-c", "--cd"):
+                continue
+            else:
+                pos.append(a)
+        if len(pos) < 2:
+            print("Usage: mgit wt add <repo> <branch> [base] [--cd]", file=sys.stderr)
             return 2
-        repo = resolve_repo(main_repos, rest[0])
+        repo = resolve_repo(main_repos, pos[0])
         if not repo:
-            print(f"mgit: unknown repository '{rest[0]}'", file=sys.stderr)
+            print(f"mgit: unknown repository '{pos[0]}'", file=sys.stderr)
             return 1
-        branch = rest[1]
-        base = rest[2] if len(rest) > 2 else None
+        branch = pos[1]
+        base = pos[2] if len(pos) > 2 else None
         dir_name = branch.replace("/", "-")
         wt_root = root / f"{repo.name}.worktrees"
         wt_path = wt_root / dir_name
@@ -515,7 +530,10 @@ def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
 
         res = subprocess.run(cmd)
         if res.returncode == 0:
-            print(f"Created worktree at {wt_path}")
+            if print_path:
+                print(wt_path)
+            else:
+                print(f"Created worktree at {wt_path}")
         return res.returncode
 
     if sub in ("rm", "remove"):
@@ -758,8 +776,33 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
         kind = "tree" if is_dir else "blob"
         if platform == "gitlab":
             kind = f"-/{kind}"
+
+        file_branch = branch
+        if not _remote_branch_exists(file_branch):
+            head_ref = subprocess.run(
+                ["git", "-C", str(repo.abs_path), "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"],
+                capture_output=True,
+                text=True,
+            )
+            fallback = ""
+            if head_ref.returncode == 0:
+                ref_name = head_ref.stdout.strip()
+                fallback = ref_name[len(remote) + 1 :] if ref_name.startswith(f"{remote}/") else ref_name
+            else:
+                for cand in ("main", "master"):
+                    if _remote_branch_exists(cand):
+                        fallback = cand
+                        break
+            if fallback:
+                print(
+                    f"mgit: '{file_branch}' not on '{remote}', using '{fallback}'",
+                    file=sys.stderr,
+                )
+                file_branch = fallback
+
         q_file = urllib.parse.quote(rel_file, safe="/")
-        url = f"{base_url}/{kind}/{q_branch}/{q_file}{line_suffix}"
+        q_file_branch = urllib.parse.quote(file_branch, safe="/")
+        url = f"{base_url}/{kind}/{q_file_branch}/{q_file}{line_suffix}"
 
     if print_only:
         print(url)
@@ -791,11 +834,11 @@ def print_help() -> int:
 Usage:
   mgit <repo> [git-args...]     Run git in <repo> (default: status -sb)
   mgit all [git-args...]        Run git across all discovered repos
-  mgit st | status              Compact status overview of all repos
+  mgit st | status [-d|--dirty]  Compact status overview of all repos
   mgit ls | list [--names|-p]   List discovered repositories
   mgit cd <repo>                Change directory to <repo> (requires zsh plugin)
   mgit run <repo|all> <cmd...>  Run any shell command in <repo> or all repos
-  mgit wt <ls|add|rm|prune>     Manage git worktrees under <repo>.worktrees/
+  mgit wt <ls|add|rm|prune>     Manage git worktrees (wt add supports --cd)
   mgit open <repo> [target]     Open repo, MR/PR, CI pipelines, or file[:line] in browser
   mgit init                     Create .mgit marker in current directory
   mgit help                     Show this help
@@ -829,12 +872,14 @@ def main(argv: list[str]) -> int:
         return 1
 
     cfg = parse_config(root / MARKER_FILE)
-    repos = discover_repos(root, cfg)
+    include_worktrees = not (cmd in ("ls", "list") and "--main" in argv[1:])
+    repos = discover_repos(root, cfg, include_worktrees=include_worktrees)
 
     if cmd in ("ls", "list"):
         return cmd_list(repos, argv[1:], root)
     if cmd in ("st", "status"):
-        return cmd_status(repos)
+        dirty_only = any(a in ("-d", "--dirty") for a in argv[1:])
+        return cmd_status(repos, dirty_only=dirty_only)
     if cmd in ("all", "-a"):
         return cmd_git_all(repos, argv[1:])
     if cmd == "run":
