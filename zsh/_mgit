@@ -1,0 +1,123 @@
+#compdef mgit
+
+_mgit_repos() {
+  local -a repos
+  repos=(${(f)"$(command mgit ls "$@" --names 2>/dev/null)"})
+  if (( ${#repos} )); then
+    _describe -t repos 'repository' repos
+  fi
+}
+
+_mgit() {
+  local -a commands
+  commands=(
+    'all:Run a git command across all discovered repositories'
+    'st:Show compact git status for all repositories'
+    'status:Show compact git status for all repositories'
+    'ls:List discovered repositories'
+    'list:List discovered repositories'
+    'cd:Change directory to a repository'
+    'run:Run a shell command in a repository or all'
+    'wt:Manage git worktrees (ls, add, rm, prune)'
+    'worktree:Manage git worktrees (ls, add, rm, prune)'
+    'path:Print the absolute path of a repository'
+    'init:Create .mgit marker in current directory'
+    'help:Show help'
+  )
+
+  if (( CURRENT == 2 )); then
+    _mgit_repos
+    _describe -t commands 'mgit command' commands
+    return
+  fi
+
+  case "$words[2]" in
+    cd|path)
+      if (( CURRENT == 3 )); then
+        _mgit_repos
+      fi
+      ;;
+    ls|list)
+      _values 'options' '--names[Print repo names only]' '--paths[Print full paths only]' '--main[Main repos only]' '--worktrees[Worktrees only]'
+      ;;
+    wt|worktree)
+      if (( CURRENT == 3 )); then
+        local -a wt_cmds
+        wt_cmds=(
+          'ls:List worktrees'
+          'add:Create a worktree under <repo>.worktrees/'
+          'rm:Remove a worktree'
+          'prune:Prune stale worktree metadata'
+        )
+        _describe -t wt_cmds 'worktree command' wt_cmds
+      else
+        case "$words[3]" in
+          ls|list|prune)
+            if (( CURRENT == 4 )); then
+              _mgit_repos --main
+            fi
+            ;;
+          add)
+            if (( CURRENT == 4 )); then
+              _mgit_repos --main
+            elif (( CURRENT >= 5 )); then
+              local repo_path
+              repo_path="$(command mgit path "$words[4]" 2>/dev/null)"
+              if [[ -n "$repo_path" ]]; then
+                local -a branches
+                branches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null)"})
+                _describe -t branches 'branch' branches
+              fi
+            fi
+            ;;
+          rm|remove)
+            _mgit_repos --worktrees
+            _values 'options' '-f[Force removal]' '--force[Force removal]' '-D[Also delete branch]'
+            ;;
+        esac
+      fi
+      ;;
+    all|-a)
+      words=(git "${words[@]:2}")
+      (( CURRENT -= 1 ))
+      autoload -Uz _git
+      _git
+      ;;
+    run)
+      if (( CURRENT == 3 )); then
+        local -a all_opt
+        all_opt=('all:Run command in all repositories')
+        _mgit_repos
+        _describe -t all 'all' all_opt
+      else
+        local repo_path
+        if [[ "$words[3]" != "all" ]]; then
+          repo_path="$(command mgit path "$words[3]" 2>/dev/null)"
+        fi
+        shift 2 words
+        (( CURRENT -= 2 ))
+        if [[ -n "$repo_path" && -d "$repo_path" ]]; then
+          local old_pwd="$PWD"
+          builtin cd -q -- "$repo_path" 2>/dev/null && _normal
+          builtin cd -q -- "$old_pwd" 2>/dev/null
+        else
+          _normal
+        fi
+      fi
+      ;;
+    st|status|init|help|-h|--help)
+      ;;
+    *)
+      local repo_path
+      repo_path="$(command mgit path "$words[2]" 2>/dev/null)"
+      if [[ -n "$repo_path" ]]; then
+        words=(git -C "$repo_path" "${words[@]:2}")
+        (( CURRENT += 1 ))
+        autoload -Uz _git
+        _git
+      fi
+      ;;
+  esac
+}
+
+_mgit "$@"

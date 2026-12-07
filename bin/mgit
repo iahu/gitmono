@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""mgit — Minimal multi-git workspace CLI with auto-discovery."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import fnmatch
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MARKER_FILE = ".mgit"
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+BUILTIN_COMMANDS = {"all", "st", "status", "ls", "list", "cd", "run", "wt", "worktree", "path", "init", "help"}
+
+
+class Colors:
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    RED = "\033[31m"
+    GREEN = "\033[32m"
+    YELLOW = "\033[33m"
+    CYAN = "\033[36m"
+
+    @classmethod
+    def enabled(cls) -> bool:
+        return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def c(text: str, color: str) -> str:
+    if not Colors.enabled():
+        return text
+    return f"{color}{text}{Colors.RESET}"
+
+
+@dataclass
+class Config:
+    depth: int = 1
+    worktrees: bool = True
+    includes: list[str] = field(default_factory=list)
+    excludes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Repo:
+    name: str
+    rel_path: str
+    abs_path: Path
+    is_worktree: bool = False
+    display_name: str = ""
+    parent_name: str = ""
+
+    def label(self) -> str:
+        return self.display_name or self.name
+
+
+def find_workspace_root(start: Path | None = None) -> Path | None:
+    """Find workspace root by walking up for .mgit, falling back to MGIT_ROOT or ~/Developer."""
+    cur = (start or Path.cwd()).resolve()
+    for candidate in (cur, *cur.parents):
+        if (candidate / MARKER_FILE).is_file():
+            return candidate
+
+    env_root = os.environ.get("MGIT_ROOT")
+    if env_root:
+        p = Path(env_root).expanduser().resolve()
+        if (p / MARKER_FILE).is_file():
+            return p
+
+    default_dev = Path.home() / "Developer"
+    if (default_dev / MARKER_FILE).is_file():
+        return default_dev.resolve()
+
+    return None
+
+
+def parse_config(marker_path: Path) -> Config:
+    """Parse optional .mgit config file (empty file = zero-config auto-discovery)."""
+    cfg = Config()
+    try:
+        lines = marker_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return cfg
+
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("depth="):
+            try:
+                cfg.depth = max(1, int(line.split("=", 1)[1].strip()))
+            except ValueError:
+                pass
+        elif line.startswith("worktrees="):
+            val = line.split("=", 1)[1].strip().lower()
+            cfg.worktrees = val not in ("0", "false", "no", "off")
+        elif line.startswith("include="):
+            pat = line.split("=", 1)[1].strip()
+            if pat:
+                cfg.includes.append(pat)
+        elif line.startswith("exclude="):
+            pat = line.split("=", 1)[1].strip()
+            if pat:
+                cfg.excludes.append(pat)
+        elif line.startswith("+"):
+            pat = line[1:].strip()
+            if pat:
+                cfg.includes.append(pat)
+        elif line.startswith(("-", "!")):
+            pat = line[1:].strip()
+            if pat:
+                cfg.excludes.append(pat)
+    return cfg
+
+
+def _matches_any(name: str, rel_path: str, patterns: list[str]) -> bool:
+    segments = rel_path.split("/")
+    for pat in patterns:
+        if fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(rel_path, pat):
+            return True
+        if "/" not in pat and any(fnmatch.fnmatch(seg, pat) for seg in segments):
+            return True
+    return False
+
+
+def _linked_worktrees(repo_path: Path) -> list[Path]:
+    """Return linked worktree paths for a git repository via `git worktree list`."""
+    res = subprocess.run(
+        ["git", "-C", str(repo_path), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return []
+    paths: list[Path] = []
+    main_resolved = repo_path.resolve()
+    for line in res.stdout.splitlines():
+        if line.startswith("worktree "):
+            wt = Path(line[len("worktree "):].strip()).resolve()
+            if wt != main_resolved and wt.exists():
+                paths.append(wt)
+    return paths
+
+
+_AUTO_WT_LEAF = re.compile(r"^worktree-\d{4}-\d{2}-\d{2}T[\d-]+$")
+
+
+def _worktree_label(parent_name: str, wt_path: Path, root: Path) -> tuple[str, str]:
+    """Return (short_label, full_label) for a linked worktree."""
+    wt_dir = root / f"{parent_name}.worktrees"
+    try:
+        sub = wt_path.relative_to(wt_dir.resolve()).as_posix()
+        parts = sub.split("/")
+        if len(parts) >= 2 and _AUTO_WT_LEAF.match(parts[-1]):
+            return "/".join(parts[:-1]), sub
+        return sub, sub
+    except ValueError:
+        return wt_path.name, wt_path.name
+
+
+def discover_repos(root: Path, cfg: Config) -> list[Repo]:
+    """Discover git repositories (and linked worktrees) under root."""
+    found: list[tuple[str, Path]] = []
+
+    def scan(directory: Path, current_depth: int) -> None:
+        if current_depth > cfg.depth:
+            return
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+
+        for entry in entries:
+            if not entry.is_dir() or entry.name in SKIP_DIRS:
+                continue
+            rel = entry.relative_to(root).as_posix()
+            # Apply exclude early to avoid scanning excluded subtrees
+            if cfg.excludes and _matches_any(entry.name, rel, cfg.excludes):
+                continue
+            if (entry / ".git").exists():
+                found.append((rel, entry))
+                continue
+            if current_depth < cfg.depth:
+                scan(entry, current_depth + 1)
+
+    scan(root, 1)
+
+    # Filter with whitelist if specified
+    if cfg.includes:
+        found = [
+            (rel, path)
+            for rel, path in found
+            if _matches_any(path.name, rel, cfg.includes)
+        ]
+
+    # Use basename if unique, otherwise relative path
+    basenames = [path.name for _, path in found]
+    seen_paths = {path.resolve() for _, path in found}
+    main_repos: list[Repo] = []
+    for rel, path in found:
+        name = path.name if basenames.count(path.name) == 1 else rel
+        main_repos.append(Repo(name=name, rel_path=rel, abs_path=path))
+    main_repos.sort(key=lambda r: r.name.lower())
+
+    # Discover linked worktrees of each main repo
+    worktrees_by_parent: dict[str, list[tuple[Repo, Path, str, str, str]]] = {}
+    if cfg.worktrees and main_repos:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(main_repos))) as pool:
+            wt_lists = list(pool.map(lambda r: _linked_worktrees(r.abs_path), main_repos))
+
+        raw_wts: list[tuple[Repo, Path, str, str, str]] = []
+        for parent, wt_paths in zip(main_repos, wt_lists):
+            for wt in wt_paths:
+                if wt in seen_paths:
+                    continue
+                seen_paths.add(wt)
+                try:
+                    rel = wt.relative_to(root).as_posix()
+                except ValueError:
+                    rel = str(wt)
+                short_lbl, full_lbl = _worktree_label(parent.name, wt, root)
+                raw_wts.append((parent, wt, rel, short_lbl, full_lbl))
+
+        short_counts: dict[str, int] = {}
+        parent_short_counts: dict[tuple[str, str], int] = {}
+        for parent, _, _, short_lbl, _ in raw_wts:
+            short_counts[short_lbl] = short_counts.get(short_lbl, 0) + 1
+            key = (parent.name, short_lbl)
+            parent_short_counts[key] = parent_short_counts.get(key, 0) + 1
+
+        for parent, wt, rel, short_lbl, full_lbl in raw_wts:
+            lbl = short_lbl if parent_short_counts[(parent.name, short_lbl)] == 1 else full_lbl
+            wt_name = f"@{lbl}" if short_counts[short_lbl] == 1 else f"{parent.name}@{lbl}"
+            if cfg.excludes and _matches_any(wt_name, rel, cfg.excludes):
+                continue
+            if cfg.includes and not _matches_any(wt_name, rel, cfg.includes):
+                continue
+            worktrees_by_parent.setdefault(parent.name, []).append((parent, wt, rel, wt_name, lbl))
+
+    repos: list[Repo] = []
+    for parent in main_repos:
+        repos.append(parent)
+        children = sorted(worktrees_by_parent.get(parent.name, []), key=lambda x: x[3].lower())
+        for _, wt, rel, wt_name, lbl in children:
+            repos.append(
+                Repo(
+                    name=wt_name,
+                    rel_path=rel,
+                    abs_path=wt,
+                    is_worktree=True,
+                    display_name=f"  ↳ {lbl}",
+                    parent_name=parent.name,
+                )
+            )
+
+    return repos
+
+
+def resolve_repo(repos: list[Repo], query: str) -> Repo | None:
+    """Resolve repo by exact name, rel_path, or unique prefix."""
+    for r in repos:
+        if r.name == query or r.rel_path == query:
+            return r
+    return None
+
+
+def get_branch_short(repo: Repo) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo.abs_path), "symbolic-ref", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0:
+        return res.stdout.strip()
+    res = subprocess.run(
+        ["git", "-C", str(repo.abs_path), "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.strip() if res.returncode == 0 else "unknown"
+
+
+def cmd_list(repos: list[Repo], args: list[str], root: Path | None = None) -> int:
+    filtered = repos
+    if "--main" in args:
+        filtered = [r for r in repos if not r.is_worktree]
+    elif "--worktrees" in args:
+        filtered = [r for r in repos if r.is_worktree]
+
+    if "--names" in args:
+        for r in filtered:
+            print(r.name)
+        return 0
+    if "--paths" in args or "-p" in args:
+        for r in filtered:
+            print(r.abs_path)
+        return 0
+
+    rows: list[tuple[str, str, str]] = []
+    shown_wt_headers: set[str] = set()
+    for r in filtered:
+        if r.is_worktree and r.parent_name and root is not None:
+            wt_dir = (root / f"{r.parent_name}.worktrees").resolve()
+            try:
+                rel_wt = r.abs_path.resolve().relative_to(wt_dir).as_posix()
+                header_name = f"{r.parent_name}.worktrees"
+                if header_name not in shown_wt_headers:
+                    shown_wt_headers.add(header_name)
+                    rows.append((header_name, str(wt_dir), Colors.CYAN))
+                rows.append((r.label(), f"./{rel_wt}", Colors.DIM))
+                continue
+            except ValueError:
+                pass
+        color = Colors.DIM if r.is_worktree else Colors.CYAN
+        rows.append((r.label(), str(r.abs_path), color))
+
+    width = max((len(lbl) for lbl, _, _ in rows), default=0)
+    for lbl, path_str, color in rows:
+        print(f"{c(lbl.ljust(width), color)}  {c(path_str, Colors.DIM)}")
+    return 0
+
+
+def _inspect_status(repo: Repo) -> tuple[Repo, str, int, int, int, int]:
+    res = subprocess.run(
+        ["git", "-C", str(repo.abs_path), "status", "--porcelain=v2", "--branch"],
+        capture_output=True,
+        text=True,
+    )
+    branch = "?"
+    ahead = 0
+    behind = 0
+    dirty = 0
+    untracked = 0
+    if res.returncode == 0:
+        for line in res.stdout.splitlines():
+            if line.startswith("# branch.head "):
+                branch = line[len("# branch.head "):].strip()
+                if branch == "(detached)":
+                    branch = get_branch_short(repo)
+            elif line.startswith("# branch.ab "):
+                parts = line[len("# branch.ab "):].strip().split()
+                for p in parts:
+                    if p.startswith("+"):
+                        ahead = int(p[1:])
+                    elif p.startswith("-"):
+                        behind = int(p[1:])
+            elif line.startswith("? "):
+                untracked += 1
+            elif line and not line.startswith("#"):
+                dirty += 1
+    return repo, branch, dirty, untracked, ahead, behind
+
+
+def cmd_status(repos: list[Repo]) -> int:
+    if not repos:
+        print("No repositories discovered.", file=sys.stderr)
+        return 1
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(repos))) as pool:
+        results = list(pool.map(_inspect_status, repos))
+
+    name_w = max(len(r.label()) for r, *_ in results)
+    branch_w = max(len(b) for _, b, *_ in results)
+
+    for repo, branch, dirty, untracked, ahead, behind in results:
+        flags: list[str] = []
+        if dirty == 0 and untracked == 0:
+            flags.append(c("✓ clean", Colors.GREEN))
+        else:
+            parts = []
+            if dirty:
+                parts.append(f"{dirty}M")
+            if untracked:
+                parts.append(f"{untracked}?")
+            flags.append(c("*" + " ".join(parts), Colors.YELLOW))
+        if ahead:
+            flags.append(c(f"↑{ahead}", Colors.CYAN))
+        if behind:
+            flags.append(c(f"↓{behind}", Colors.RED))
+
+        name_color = Colors.DIM if repo.is_worktree else Colors.BOLD
+        print(
+            f"{c(repo.label().ljust(name_w), name_color)}  "
+            f"{c(branch.ljust(branch_w), Colors.CYAN)}  "
+            f"{' '.join(flags)}"
+        )
+    return 0
+
+
+def cmd_git_one(repo: Repo, git_args: list[str]) -> int:
+    if not git_args:
+        git_args = ["status", "-sb"]
+    res = subprocess.run(["git", "-C", str(repo.abs_path), *git_args])
+    return res.returncode
+
+
+def cmd_git_all(repos: list[Repo], git_args: list[str]) -> int:
+    if not git_args:
+        return cmd_status(repos)
+    overall_rc = 0
+    for idx, repo in enumerate(repos):
+        if idx > 0:
+            print()
+        branch = get_branch_short(repo)
+        print(c(f"==> {repo.name} ({branch}) <==", Colors.BOLD + Colors.CYAN))
+        res = subprocess.run(["git", "-C", str(repo.abs_path), *git_args])
+        if res.returncode != 0:
+            overall_rc = res.returncode
+    return overall_rc
+
+
+def cmd_run(repos: list[Repo], args: list[str]) -> int:
+    if len(args) < 2:
+        print("Usage: mgit run <repo|all> <command...>", file=sys.stderr)
+        return 2
+    target_name, cmd_args = args[0], args[1:]
+    if cmd_args[0] == "--":
+        cmd_args = cmd_args[1:]
+    if not cmd_args:
+        print("Usage: mgit run <repo|all> <command...>", file=sys.stderr)
+        return 2
+
+    if target_name == "all":
+        overall_rc = 0
+        for idx, repo in enumerate(repos):
+            if idx > 0:
+                print()
+            print(c(f"==> {repo.name} <==", Colors.BOLD + Colors.CYAN))
+            res = subprocess.run(cmd_args, cwd=repo.abs_path)
+            if res.returncode != 0:
+                overall_rc = res.returncode
+        return overall_rc
+
+    repo = resolve_repo(repos, target_name)
+    if not repo:
+        print(f"mgit: unknown repository '{target_name}'", file=sys.stderr)
+        return 1
+    return subprocess.run(cmd_args, cwd=repo.abs_path).returncode
+
+
+def cmd_worktree(repos: list[Repo], root: Path, args: list[str]) -> int:
+    sub = args[0] if args else "ls"
+    rest = args[1:]
+    main_repos = [r for r in repos if not r.is_worktree]
+
+    if sub in ("ls", "list"):
+        target_repos = repos
+        if rest:
+            parent = resolve_repo(main_repos, rest[0])
+            if not parent:
+                print(f"mgit: unknown repository '{rest[0]}'", file=sys.stderr)
+                return 1
+            target_repos = [r for r in repos if r.name == parent.name or r.parent_name == parent.name]
+        wts = [r for r in target_repos if r.is_worktree]
+        if not wts:
+            print("No worktrees found.")
+            return 0
+        name_w = max(len(r.name) for r in wts)
+        branches = [get_branch_short(r) for r in wts]
+        branch_w = max(len(b) for b in branches)
+        for r, br in zip(wts, branches):
+            print(
+                f"{c(r.name.ljust(name_w), Colors.CYAN)}  "
+                f"{c(br.ljust(branch_w), Colors.GREEN)}  "
+                f"{c(str(r.abs_path), Colors.DIM)}"
+            )
+        return 0
+
+    if sub == "add":
+        if len(rest) < 2:
+            print("Usage: mgit wt add <repo> <branch> [base]", file=sys.stderr)
+            return 2
+        repo = resolve_repo(main_repos, rest[0])
+        if not repo:
+            print(f"mgit: unknown repository '{rest[0]}'", file=sys.stderr)
+            return 1
+        branch = rest[1]
+        base = rest[2] if len(rest) > 2 else None
+        dir_name = branch.replace("/", "-")
+        wt_root = root / f"{repo.name}.worktrees"
+        wt_path = wt_root / dir_name
+        if wt_path.exists():
+            print(f"mgit: worktree path already exists: {wt_path}", file=sys.stderr)
+            return 1
+        wt_root.mkdir(parents=True, exist_ok=True)
+
+        local_exists = (
+            subprocess.run(
+                ["git", "-C", str(repo.abs_path), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"]
+            ).returncode
+            == 0
+        )
+        if local_exists:
+            cmd = ["git", "-C", str(repo.abs_path), "worktree", "add", str(wt_path), branch]
+        else:
+            if base is None:
+                remote_exists = (
+                    subprocess.run(
+                        ["git", "-C", str(repo.abs_path), "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}"]
+                    ).returncode
+                    == 0
+                )
+                if remote_exists:
+                    base = f"origin/{branch}"
+            cmd = ["git", "-C", str(repo.abs_path), "worktree", "add", "-b", branch, str(wt_path)]
+            if base:
+                cmd.append(base)
+
+        res = subprocess.run(cmd)
+        if res.returncode == 0:
+            print(f"Created worktree at {wt_path}")
+        return res.returncode
+
+    if sub in ("rm", "remove"):
+        force = False
+        delete_branch = False
+        targets: list[str] = []
+        for a in rest:
+            if a in ("-f", "--force"):
+                force = True
+            elif a in ("-D", "--delete-branch"):
+                delete_branch = True
+            else:
+                targets.append(a)
+        if not targets:
+            print("Usage: mgit wt rm [-f] [-D] <@worktree>", file=sys.stderr)
+            return 2
+
+        wt_repo = resolve_repo([r for r in repos if r.is_worktree], targets[0])
+        if not wt_repo:
+            print(f"mgit: unknown worktree '{targets[0]}'", file=sys.stderr)
+            return 1
+        parent = resolve_repo(main_repos, wt_repo.parent_name)
+        parent_path = parent.abs_path if parent else wt_repo.abs_path
+        branch = get_branch_short(wt_repo) if delete_branch else None
+
+        cmd = ["git", "-C", str(parent_path), "worktree", "remove"]
+        if force:
+            cmd.append("--force")
+        cmd.append(str(wt_repo.abs_path))
+        res = subprocess.run(cmd)
+        if res.returncode != 0:
+            return res.returncode
+
+        # Clean up empty intermediate directories under <parent>.worktrees
+        wt_root = (root / f"{wt_repo.parent_name}.worktrees").resolve()
+        cur = wt_repo.abs_path.parent.resolve()
+        while cur != wt_root and wt_root in cur.parents:
+            try:
+                cur.rmdir()
+                cur = cur.parent
+            except OSError:
+                break
+
+        if delete_branch and branch and branch != "unknown":
+            subprocess.run(["git", "-C", str(parent_path), "branch", "-D", branch])
+        return 0
+
+    if sub == "prune":
+        targets = main_repos
+        if rest:
+            repo = resolve_repo(main_repos, rest[0])
+            if not repo:
+                print(f"mgit: unknown repository '{rest[0]}'", file=sys.stderr)
+                return 1
+            targets = [repo]
+        rc = 0
+        for r in targets:
+            res = subprocess.run(["git", "-C", str(r.abs_path), "worktree", "prune", "-v"])
+            if res.returncode != 0:
+                rc = res.returncode
+        return rc
+
+    print("Usage: mgit wt <ls|add|rm|prune> ...", file=sys.stderr)
+    return 2
+
+
+def cmd_init() -> int:
+    target = Path.cwd() / MARKER_FILE
+    if target.exists():
+        print(f"Already initialized: {target}")
+        return 0
+    target.write_text(
+        "# mgit workspace marker (empty = auto-discover depth=1 git repos)\n"
+        "# Optional settings:\n"
+        "# depth=1\n"
+        "# +repo-to-include\n"
+        "# -repo-to-exclude\n",
+        encoding="utf-8",
+    )
+    print(f"Created {target}")
+    return 0
+
+
+def print_help() -> int:
+    print(
+        """mgit — Cross-directory multi-git CLI with auto-discovery
+
+Usage:
+  mgit <repo> [git-args...]     Run git in <repo> (default: status -sb)
+  mgit all [git-args...]        Run git across all discovered repos
+  mgit st | status              Compact status overview of all repos
+  mgit ls | list [--names|-p]   List discovered repositories
+  mgit cd <repo>                Change directory to <repo> (requires zsh plugin)
+  mgit run <repo|all> <cmd...>  Run any shell command in <repo> or all repos
+  mgit wt <ls|add|rm|prune>     Manage git worktrees under <repo>.worktrees/
+  mgit init                     Create .mgit marker in current directory
+  mgit help                     Show this help
+
+Config (.mgit):
+  Place an empty .mgit file in your workspace root (e.g. ~/Developer/.mgit).
+  Optional rules in .mgit:
+    depth=1          Scan depth (default: 1)
+    +pattern         Whitelist (glob on name or relative path)
+    -pattern         Blacklist (glob on name or relative path)
+"""
+    )
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        return print_help()
+
+    cmd = argv[0]
+    if cmd == "init":
+        return cmd_init()
+
+    root = find_workspace_root()
+    if not root:
+        print(
+            f"mgit: no {MARKER_FILE} found in current ancestors or ~/Developer.\n"
+            f"Run 'mgit init' in your workspace root.",
+            file=sys.stderr,
+        )
+        return 1
+
+    cfg = parse_config(root / MARKER_FILE)
+    repos = discover_repos(root, cfg)
+
+    if cmd in ("ls", "list"):
+        return cmd_list(repos, argv[1:], root)
+    if cmd in ("st", "status"):
+        return cmd_status(repos)
+    if cmd in ("all", "-a"):
+        return cmd_git_all(repos, argv[1:])
+    if cmd == "run":
+        return cmd_run(repos, argv[1:])
+    if cmd in ("wt", "worktree"):
+        return cmd_worktree(repos, root, argv[1:])
+    if cmd == "path":
+        if len(argv) < 2:
+            print("Usage: mgit path <repo>", file=sys.stderr)
+            return 2
+        repo = resolve_repo(repos, argv[1])
+        if not repo:
+            print(f"mgit: unknown repository '{argv[1]}'", file=sys.stderr)
+            return 1
+        print(repo.abs_path)
+        return 0
+    if cmd == "cd":
+        if len(argv) < 2:
+            print(root)
+            return 0
+        repo = resolve_repo(repos, argv[1])
+        if not repo:
+            print(f"mgit: unknown repository '{argv[1]}'", file=sys.stderr)
+            return 1
+        print(f"Run: cd {repo.abs_path}", file=sys.stderr)
+        return 0
+
+    repo = resolve_repo(repos, cmd)
+    if repo:
+        return cmd_git_one(repo, argv[1:])
+
+    print(
+        f"mgit: unknown repository or command '{cmd}'. Run 'mgit ls' to see available repos.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
