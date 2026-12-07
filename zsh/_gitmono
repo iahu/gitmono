@@ -39,9 +39,51 @@ _gitmono() {
       fi
       ;;
     open)
-      if (( CURRENT == 3 )); then
+      local -a pos_args remotes
+      local selected_remote="" expect_remote=0 idx=3
+      while (( idx < CURRENT )); do
+        case "$words[idx]" in
+          -r|--remote)
+            if (( idx + 1 == CURRENT )); then
+              expect_remote=1
+            else
+              selected_remote="$words[idx+1]"
+            fi
+            (( idx += 2 ))
+            ;;
+          --remote=*)
+            selected_remote="${words[idx]#--remote=}"
+            (( idx += 1 ))
+            ;;
+          -p|--print)
+            (( idx += 1 ))
+            ;;
+          *)
+            pos_args+=("$words[idx]")
+            (( idx += 1 ))
+            ;;
+        esac
+      done
+
+      local repo_path=""
+      if (( ${#pos_args} >= 1 )); then
+        repo_path="$(command gitmono path "$pos_args[1]" 2>/dev/null)"
+      fi
+
+      if (( expect_remote )); then
+        if [[ -n "$repo_path" && -d "$repo_path" ]]; then
+          remotes=(${(f)"$(git -C "$repo_path" remote 2>/dev/null)"})
+          (( ${#remotes} )) && _describe -t remotes 'git remote' remotes
+        fi
+      elif [[ "$PREFIX" == -* ]]; then
+        _values 'options' \
+          '-r[Specify git remote]:remote:' \
+          '--remote[Specify git remote]:remote:' \
+          '-p[Print URL instead of opening]' \
+          '--print[Print URL instead of opening]'
+      elif (( ${#pos_args} == 0 )); then
         _gitmono_repos
-      elif (( CURRENT == 4 )); then
+      elif (( ${#pos_args} == 1 )); then
         local -a open_targets
         open_targets=(
           'mr:Create or view Merge/Pull Request for current branch'
@@ -55,21 +97,39 @@ _gitmono() {
           'branch:Open a remote branch tree'
         )
         _describe -t open_targets 'open target' open_targets
-        local repo_path
-        repo_path="$(command gitmono path "$words[3]" 2>/dev/null)"
         if [[ -n "$repo_path" && -d "$repo_path" ]]; then
-          local -a rbranches
-          rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null | grep -v '^HEAD$')"})
-          (( ${#rbranches} )) && _describe -t rbranches 'remote branch' rbranches
+          local eff_remote="$selected_remote"
+          if [[ -z "$eff_remote" ]]; then
+            remotes=(${(f)"$(git -C "$repo_path" remote 2>/dev/null)"})
+            if (( ${remotes[(Ie)origin]} )); then
+              eff_remote="origin"
+            elif (( ${#remotes} == 1 )); then
+              eff_remote="$remotes[1]"
+            fi
+          fi
+          if [[ -n "$eff_remote" ]]; then
+            local -a rbranches
+            rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' "refs/remotes/$eff_remote" 2>/dev/null | grep -v '^HEAD$')"})
+            (( ${#rbranches} )) && _describe -t rbranches 'remote branch' rbranches
+          fi
           _files -W "$repo_path"
         fi
-      elif (( CURRENT == 5 )) && [[ "$words[4]" == (tree|branch) ]]; then
-        local repo_path
-        repo_path="$(command gitmono path "$words[3]" 2>/dev/null)"
+      elif (( ${#pos_args} == 2 )) && [[ "$pos_args[2]" == (tree|branch) ]]; then
         if [[ -n "$repo_path" && -d "$repo_path" ]]; then
-          local -a rbranches
-          rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null | grep -v '^HEAD$')"})
-          (( ${#rbranches} )) && _describe -t rbranches 'remote branch' rbranches
+          local eff_remote="$selected_remote"
+          if [[ -z "$eff_remote" ]]; then
+            remotes=(${(f)"$(git -C "$repo_path" remote 2>/dev/null)"})
+            if (( ${remotes[(Ie)origin]} )); then
+              eff_remote="origin"
+            elif (( ${#remotes} == 1 )); then
+              eff_remote="$remotes[1]"
+            fi
+          fi
+          if [[ -n "$eff_remote" ]]; then
+            local -a rbranches
+            rbranches=(${(f)"$(git -C "$repo_path" for-each-ref --format='%(refname:lstrip=3)' "refs/remotes/$eff_remote" 2>/dev/null | grep -v '^HEAD$')"})
+            (( ${#rbranches} )) && _describe -t rbranches 'remote branch' rbranches
+          fi
         fi
       fi
       ;;
@@ -115,6 +175,7 @@ _gitmono() {
       fi
       ;;
     all|-a)
+      local service=git
       words=(git "${words[@]:2}")
       (( CURRENT -= 1 ))
       autoload -Uz _git
@@ -150,11 +211,14 @@ _gitmono() {
     *)
       local repo_path
       repo_path="$(command gitmono path "$words[2]" 2>/dev/null)"
-      if [[ -n "$repo_path" ]]; then
-        words=(git -C "$repo_path" "${words[@]:2}")
-        (( CURRENT += 1 ))
+      if [[ -n "$repo_path" && -d "$repo_path" ]]; then
+        local service=git
+        local old_pwd="$PWD"
+        words=(git "${words[@]:2}")
+        (( CURRENT -= 1 ))
         autoload -Uz _git
-        _git
+        builtin cd -q -- "$repo_path" 2>/dev/null && _git
+        builtin cd -q -- "$old_pwd" 2>/dev/null
       fi
       ;;
   esac

@@ -138,6 +138,36 @@ class TestDiscoveryAndOpen(unittest.TestCase):
             self.assertEqual(out.getvalue().strip(), "https://github.com/iahu/demo/blob/main/app.py#L1")
             self.assertIn("not on 'origin', using 'main'", err.getvalue())
 
+    def test_open_remote_selection_and_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "demo"
+            repo.mkdir()
+            _git(repo, "init", "-b", "main")
+            _git(repo, "remote", "add", "upstream", "https://github.com/org/demo.git")
+
+            r = gitmono.Repo(name="demo", rel_path="demo", abs_path=repo)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = gitmono.cmd_open([r], ["demo", "-p"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.getvalue().strip(), "https://github.com/org/demo")
+
+            _git(repo, "remote", "add", "mirror", "https://gitlab.example.com/team/demo.git")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = gitmono.cmd_open([r], ["demo", "-p"])
+            self.assertEqual(rc, 1)
+            self.assertIn("multiple remotes", err.getvalue())
+            self.assertIn("upstream", err.getvalue())
+            self.assertIn("mirror", err.getvalue())
+
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = gitmono.cmd_open([r], ["demo", "-r", "mirror", "-p"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.getvalue().strip(), "https://gitlab.example.com/team/demo")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -648,7 +648,7 @@ def _open_url(url: str) -> int:
 
 def cmd_open(repos: list[Repo], args: list[str]) -> int:
     print_only = False
-    remote = "origin"
+    remote: str | None = None
     positional: list[str] = []
 
     i = 0
@@ -667,7 +667,7 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
 
     if not positional:
         print(
-            "Usage: gitmono open <repo> [mr|mrs|pr|prs|ci|pipelines|actions|tree|<file[:line]>] [-p|--print]",
+            "Usage: gitmono open <repo> [mr|mrs|pr|prs|ci|pipelines|actions|tree|<file[:line]>] [-r|--remote <remote>] [-p|--print]",
             file=sys.stderr,
         )
         return 2
@@ -676,6 +676,27 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
     if not repo:
         print(f"gitmono: unknown repository '{positional[0]}'", file=sys.stderr)
         return 1
+
+    if remote is None:
+        remotes_res = subprocess.run(
+            ["git", "-C", str(repo.abs_path), "remote"],
+            capture_output=True,
+            text=True,
+        )
+        remotes = [r.strip() for r in remotes_res.stdout.splitlines() if r.strip()]
+        if "origin" in remotes:
+            remote = "origin"
+        elif len(remotes) == 1:
+            remote = remotes[0]
+        elif len(remotes) > 1:
+            print(
+                f"gitmono: multiple remotes in {repo.name} ({', '.join(remotes)}); specify one with -r <remote>",
+                file=sys.stderr,
+            )
+            return 1
+        else:
+            print(f"gitmono: no git remotes configured in {repo.name}", file=sys.stderr)
+            return 1
 
     res = subprocess.run(
         ["git", "-C", str(repo.abs_path), "remote", "get-url", remote],
@@ -711,8 +732,11 @@ def cmd_open(repos: list[Repo], args: list[str]) -> int:
     elif target in ("mr", "pr"):
         if platform == "github" and not print_only and shutil.which("gh"):
             # Open existing PR if one exists; otherwise fall back to compare/new PR page
+            gh_cmd = ["gh", "pr", "view", "--web"]
+            if remote != "origin":
+                gh_cmd.extend(["--repo", base_url])
             gh_res = subprocess.run(
-                ["gh", "pr", "view", "--web"],
+                gh_cmd,
                 cwd=repo.abs_path,
                 capture_output=True,
                 text=True,
